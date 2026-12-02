@@ -578,21 +578,43 @@ def req_1(catalog, source, target):
     return result
 
 
-def req_2(catalog):
+def req_2(catalog, source, target, max_time):
     """
-    Retorna el resultado del requerimiento 2
-    """
-    # TODO: Modificar el requerimiento 2
-    pass
+    Req 2: ruta de tiempo mínimo entre dos intersecciones y verificación
+    contra un tiempo máximo permitido. Grafo dirigido + Dijkstra con
+    travel_time_s, detenido cuando el destino queda finalizado.
 
+    Complejidad: O(E log V)
+        - V: número de vértices del grafo dirigido.
+        - E: número de arcos del grafo dirigido.
+        Dijkstra cuesta O(E log V). Reconstruir la ruta con la pila y
+        calcular distancia y tiempo cuesta O(L), con L <= V. Comparar el
+        tiempo con el límite es O(1).
 
-def req_3(catalog):
+    :returns: Mapa con "status" ("ok", "invalid_node" o "no_path"),
+              "elapsed" y, si hay ruta, "within" (True si el tiempo mínimo
+              es <= max_time), "limit", "nodes", "arcs", "distance" y "time".
     """
-    Retorna el resultado del requerimiento 3
-    """
-    # TODO: Modificar el requerimiento 3
-    pass
+    start = get_time()
+    graph = mp.get(catalog, "directed")
+    result = new_result()
 
+    if not (G.contains_vertex(graph, source) and G.contains_vertex(graph, target)):
+        mp.put(result, "status", "invalid_node")
+    else:
+        search = dijkstra_search(graph, source, METRIC_TIME, target)
+        ids = dijkstra_path(search, target)
+        if ids is None:
+            mp.put(result, "status", "no_path")
+        else:
+            fill_route(result, graph, ids)
+            total_time = result_get(result, "time")
+            mp.put(result, "within", total_time <= max_time)
+            mp.put(result, "limit", max_time)
+            mp.put(result, "status", "ok")
+
+    mp.put(result, "elapsed", delta_time(start, get_time()))
+    return result
 
 def req_4(catalog, source):
     """
@@ -603,7 +625,7 @@ def req_4(catalog, source):
 
     Complejidad: O((V + E) log V)
         - V: número de vértices del grafo dirigido (alcanzables desde source).
-        - E: número de arcos del grafo dirigido (que salen de esos vértices).
+        - E: número de arcos del grafo diriawgido (que salen de esos vértices).
         - R: número de nodos alcanzables (R <= V).
         Dos Dijkstra cuestan O(E log V) cada uno. Ordenar los R alcanzables
         por id con merge sort cuesta O(R log R). El resto (buscar el más

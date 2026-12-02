@@ -133,6 +133,13 @@ def edge_speed_row(record):
 
 EDGE_SPEED_HEADERS = ["Id arco", "Vía", "Velocidad (km/h)"]
 
+def edge_time_row(record):
+    return [lg.edge_id(record), lg.edge_name(record),
+            f"{lg.edge_time(record):.2f}"]
+
+
+EDGE_TIME_HEADERS = ["Id arco", "Vía", "Tiempo (s)"]
+
 
 def edge_time_length_row(record):
     return [lg.edge_id(record), lg.edge_name(record),
@@ -262,21 +269,45 @@ def print_req_1(control):
         print_limited(arcs, 10, 5, edge_speed_row, EDGE_SPEED_HEADERS)
         print()
 
-
 def print_req_2(control):
     """
         Función que imprime la solución del Requerimiento 2 en consola
     """
-    # TODO: Imprimir el resultado del requerimiento 2
-    pass
+    if not check_loaded():
+        return
+    source = read_id("Id del nodo de origen: ")
+    target = read_id("Id del nodo de destino: ")
+    max_time = float(input("Tiempo máximo permitido (s): ").strip().replace(",", "."))
+    result = lg.req_2(control, source, target, max_time)
 
+    status = lg.result_get(result, "status")
+    print("\n===== Requerimiento 2 =====")
+    print(f"Tiempo de ejecución: {lg.result_get(result, 'elapsed'):.2f} ms")
+    if status == "invalid_node":
+        print("El nodo de origen o el de destino no existe en el grafo.\n")
+    elif status == "no_path":
+        print("No existe una ruta entre los dos nodos.\n")
+    else:
+        nodes = lg.result_get(result, "nodes")
+        arcs = lg.result_get(result, "arcs")
+        if lg.result_get(result, "within"):
+            reachable = "Sí"
+        else:
+            reachable = "No"
+        print_summary([
+            ("¿Se alcanza dentro del límite?", reachable),
+            ("Tiempo máximo permitido (s)", f"{max_time:.2f}"),
+            ("Tiempo total de la ruta mínima (s)", f"{lg.result_get(result, 'time'):.2f}"),
+            ("Distancia total de la ruta (m)", f"{lg.result_get(result, 'distance'):.2f}"),
+            ("Número de nodos de la ruta", lt.size(nodes)),
+            ("Número de arcos de la ruta", lt.size(arcs)),
+        ])
+        print("\nNodos de la ruta:")
+        print_limited(nodes, 10, 5, node_short_row, NODE_SHORT_HEADERS)
+        print("\nArcos de la ruta:")
+        print_limited(arcs, 20, 10, edge_time_row, EDGE_TIME_HEADERS)
+        print()
 
-def print_req_3(control):
-    """
-        Función que imprime la solución del Requerimiento 3 en consola
-    """
-    # TODO: Imprimir el resultado del requerimiento 3
-    pass
 
 
 def print_req_4(control):
