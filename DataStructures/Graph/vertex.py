@@ -75,6 +75,10 @@ def get_adjacents(vertex):
     """
     Retorna el mapa con la lista de :ref:`arcos<graph-edge>`del vertice ``vertex``
 
+    El mapa tiene una llave por cada vecino distinto; su valor es el primer
+    arco hacia ese vecino (si hay arcos paralelos, los demas se alcanzan con
+    ``edge.parallel``).
+
     :param vertex: Vertice del cual se quiere obtener el mapa de arcos
     :type vertex: :ref:`vertex<graph-vertex>`
 
@@ -89,7 +93,8 @@ def get_adjacents(vertex):
 def get_edge(vertex, key_v):
     """
     Retorna el :ref:`arco<graph-edge>` adyacente en el vertice ``vertex`` con la clave ``key_v``
-    Si no existe el arco, retorna None.
+    Si no existe el arco, retorna None. Si hay arcos paralelos hacia ``key_v``
+    retorna el primero que se agrego.
 
     :param vertex: Vertice del cual se quiere obtener el mapa de arcos
     :type vertex: :ref:`vertex<graph-vertex>`
@@ -104,7 +109,8 @@ def get_edge(vertex, key_v):
 
 def add_adjacent(vertex, key_vertex, weight):
     """
-    Agrega un :ref:`arco<graph-edge>` al vertice ``vertex`` con el vertice ``key_vertex`` y el peso ``weight``
+    Agrega un :ref:`arco<graph-edge>` al vertice ``vertex`` con el vertice ``key_vertex`` y el peso ``weight``.
+    Si ya existia un arco hacia ``key_vertex`` lo reemplaza.
 
     :param vertex: Vertice al cual se le quiere agregar el arco
     :type vertex: :ref:`vertex<graph-vertex>`
@@ -124,9 +130,34 @@ def add_adjacent(vertex, key_vertex, weight):
     return vertex
 
 
+def add_parallel_adjacent(vertex, key_vertex, weight):
+    """
+    Agrega un :ref:`arco<graph-edge>` hacia ``key_vertex`` SIN reemplazar los
+    que ya existian hacia ese mismo vertice (arcos paralelos). Si es el primero
+    queda en el mapa de adyacentes; si no, se enlaza al final de la cadena de
+    arcos paralelos.
+
+    Complejidad: O(p), con p = numero de arcos paralelos ya existentes entre
+    el vertice y ``key_vertex`` (en la practica muy pequeño).
+
+    :returns: Vertice con el arco agregado
+    :rtype: :ref:`vertex<graph-vertex>`
+    """
+    new_edge = edg.new_edge(key_vertex, weight)
+    head = mp.get(vertex["adjacents"], key_vertex)
+    if head is None:
+        vertex["adjacents"] = mp.put(vertex["adjacents"], key_vertex, new_edge)
+    else:
+        last = head
+        while edg.parallel(last) is not None:
+            last = edg.parallel(last)
+        edg.set_parallel(last, new_edge)
+    return vertex
+
+
 def degree(vertex):
     """
-    Retorna el grado del vertice ``vertex``.
+    Retorna el grado del vertice ``vertex`` (numero de vecinos distintos).
 
     :param vertex: Vertice del cual se quiere obtener el grado
     :type vertex: :ref:`vertex<graph-vertex>`

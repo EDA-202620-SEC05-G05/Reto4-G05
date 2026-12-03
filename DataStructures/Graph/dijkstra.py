@@ -7,18 +7,52 @@ from DataStructures.Priority_queue import priority_queue as pq
 from DataStructures.Stack import stack
 
 
-def dijkstra(my_graph, source):
+def default_weight(arc):
+    """
+    Peso por defecto de un arco: el peso numérico guardado en el arco.
+    """
+    return edge.weight(arc)
+
+
+def no_vertex_cost(key_v):
+    """
+    Costo por defecto de salir de un vértice: ninguno.
+    """
+    return 0
+
+
+def dijkstra(my_graph, source, weight_of=default_weight,
+             vertex_cost=no_vertex_cost, target=None):
     """
     Algoritmo de Dijkstra: calcula los caminos de costo mínimo desde el
-    vértice ``source`` hacia todos los vértices alcanzables del grafo.
+    vértice ``source`` hacia todos los vértices alcanzables del grafo (o
+    solo hasta ``target`` si se indica).
+
+    Con los parámetros por defecto el costo de un camino es la suma de los
+    pesos numéricos de sus arcos. Los parámetros opcionales permiten otros
+    costos sin duplicar el algoritmo:
+
+    - ``weight_of(arc)``: retorna el costo numérico de un arco (por ejemplo,
+      cuando el peso del arco es un registro con varias métricas).
+    - ``vertex_cost(key_v)``: costo extra que se paga al SALIR de un vértice
+      intermedio (nunca se cobra en ``source``; en ``target`` no se cobra
+      porque el algoritmo no sale de él). Sirve, por ejemplo, para cobrar
+      un recargo por semáforo.
+    - ``target``: si no es None, el algoritmo termina cuando la distancia de
+      ``target`` ya es definitiva (solo el camino a ``target`` es garantizado).
 
     En el mapa ``visited`` se guarda, por cada vértice alcanzado, un diccionario
     con ``dist_to`` (mejor distancia conocida), ``edge_to`` (vértice anterior en
-    el camino) y ``done`` (True cuando su distancia ya es definitiva).
+    el camino), ``arc_to`` (arco usado para llegar, necesario cuando hay arcos
+    paralelos), ``nodes`` (número de vértices del camino, incluido ``source``)
+    y ``done`` (True cuando su distancia ya es definitiva).
 
     Para evitar la búsqueda lineal de ``improve_priority``, cuando se encuentra
     una mejor distancia se inserta una nueva entrada en la cola y las entradas
     viejas se ignoran al sacarlas (el vértice ya estará ``done``).
+
+    Complejidad: O(E log V), con V vértices y E arcos del grafo (los
+    alcanzables desde ``source``).
 
     :raises Exception: Si el vértice ``source`` no existe
 
@@ -32,7 +66,8 @@ def dijkstra(my_graph, source):
     visited = search["visited"]
     heap = search["pq"]
 
-    mp.put(visited, source, {"dist_to": 0, "edge_to": None, "done": False})
+    mp.put(visited, source, {"dist_to": 0, "edge_to": None, "arc_to": None,
+                             "nodes": 1, "done": False})
     pq.insert(heap, 0, source)
 
     while not pq.is_empty(heap):
@@ -41,20 +76,30 @@ def dijkstra(my_graph, source):
         if info_v["done"]:
             continue  # entrada vieja: ya se encontró un camino mejor
         info_v["done"] = True
-        dist_v = info_v["dist_to"]
+        if target is not None and v == target:
+            break  # la distancia al destino ya es definitiva
+
+        base = info_v["dist_to"]
+        if v != source:
+            base += vertex_cost(v)
+        nodes_w = info_v["nodes"] + 1
 
         edges = G.edges_vertex(my_graph, v)
         for i in range(lt.size(edges)):
             arc = lt.get_element(edges, i)
             w = edge.to(arc)
-            new_dist = dist_v + edge.weight(arc)
+            new_dist = base + weight_of(arc)
             info_w = mp.get(visited, w)
             if info_w is None:
-                mp.put(visited, w, {"dist_to": new_dist, "edge_to": v, "done": False})
+                mp.put(visited, w, {"dist_to": new_dist, "edge_to": v,
+                                    "arc_to": arc, "nodes": nodes_w,
+                                    "done": False})
                 pq.insert(heap, new_dist, w)
             elif not info_w["done"] and new_dist < info_w["dist_to"]:
                 info_w["dist_to"] = new_dist
                 info_w["edge_to"] = v
+                info_w["arc_to"] = arc
+                info_w["nodes"] = nodes_w
                 pq.insert(heap, new_dist, w)
     return search
 
@@ -81,6 +126,19 @@ def dist_to(key_v, search):
     return info["dist_to"]
 
 
+def nodes_to(key_v, search):
+    """
+    Retorna el número de vértices (incluidos ``source`` y ``key_v``) del
+    camino de costo mínimo hasta ``key_v``. Retorna 0 si no hay camino. O(1).
+
+    :rtype: int
+    """
+    info = mp.get(search["visited"], key_v)
+    if info is None:
+        return 0
+    return info["nodes"]
+
+
 def path_to(key_v, search):
     """
     Retorna una pila (stack) con el camino de costo mínimo desde ``source``
@@ -99,3 +157,24 @@ def path_to(key_v, search):
         current = mp.get(search["visited"], current)["edge_to"]
     stack.push(path, search["source"])
     return path
+
+
+def arcs_to(key_v, search):
+    """
+    Retorna una pila (stack) con los arcos del camino de costo mínimo desde
+    ``source`` hasta ``key_v`` (el tope de la pila es el primer arco). Es el
+    arco realmente usado, aunque existan arcos paralelos. Retorna None si no
+    hay camino.
+
+    :rtype: stack
+    """
+    if not has_path_to(key_v, search):
+        return None
+
+    arcs = stack.new_stack()
+    current = key_v
+    while current != search["source"]:
+        info = mp.get(search["visited"], current)
+        stack.push(arcs, info["arc_to"])
+        current = info["edge_to"]
+    return arcs

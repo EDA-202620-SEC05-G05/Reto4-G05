@@ -67,3 +67,35 @@ def set_weight(edge, new_weight):
     """
     edge["weight"] = new_weight
     return edge
+
+
+def parallel(edge):
+    """
+    Retorna el siguiente arco paralelo de ``edge`` (otro arco con el mismo
+    origen y el mismo destino), o None si no tiene. Los arcos paralelos de
+    un mismo par (u, v) forman una cadena que empieza en el primer arco
+    agregado.
+
+    :param edge: Arco del cual se quiere obtener el siguiente arco paralelo
+    :type edge: :ref:`edge<graph-edge>`
+
+    :returns: Siguiente arco paralelo o None
+    :rtype: :ref:`edge<graph-edge>`
+    """
+    return edge.get("parallel")
+
+
+def set_parallel(edge, other):
+    """
+    Enlaza ``other`` como el siguiente arco paralelo de ``edge``.
+
+    :param edge: Arco al cual se le enlaza el arco paralelo
+    :type edge: :ref:`edge<graph-edge>`
+    :param other: Arco paralelo (mismo origen y mismo destino)
+    :type other: :ref:`edge<graph-edge>`
+
+    :returns: Arco con el arco paralelo enlazado
+    :rtype: :ref:`edge<graph-edge>`
+    """
+    edge["parallel"] = other
+    return edge

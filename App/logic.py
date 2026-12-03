@@ -6,12 +6,11 @@ from DataStructures.Graph import digraph as G
 from DataStructures.Graph import vertex as vtx
 from DataStructures.Graph import edge
 from DataStructures.Graph import bfs
+from DataStructures.Graph import dijkstra
 from DataStructures.Graph import prim
-from DataStructures.Graph import dijsktra_structure as dijk_st
 from DataStructures.Map import map_linear_probing as mp
 from DataStructures.List import array_list as lt
 from DataStructures.Stack import stack
-from DataStructures.Priority_queue import priority_queue as pq
 
 # Tamaño máximo de campo del módulo csv (recomendado por el enunciado)
 csv.field_size_limit(2147483647)
@@ -24,11 +23,6 @@ EXTREME_COUNT = 5            # cuántos primeros/últimos nodos y arcos se repor
 SIGNAL_PENALTY = 30          # segundos extra por semáforo (Req 6)
 EARTH_RADIUS_KM = 6371.0     # radio de la Tierra para Haversine
 NO_NAME = "Vía sin nombre"
-
-# Métricas de costo para Dijkstra
-METRIC_TIME = "time"                  # travel_time_s
-METRIC_DIST = "dist"                  # distance_m
-METRIC_TIME_SIGNALS = "time_signals"  # travel_time_s + 30 s por semáforo intermedio
 
 # Posiciones dentro de un registro de nodo (array_list)
 NODE_ID = 0
@@ -45,12 +39,6 @@ EDGE_SPEED = 4
 EDGE_TIME = 5
 EDGE_HIGHWAY = 6
 EDGE_NAME = 7
-
-# Posiciones dentro de la información de búsqueda de Dijkstra (array_list)
-INFO_DIST = 0
-INFO_PREV = 1
-INFO_DONE = 2
-INFO_HOPS = 3
 
 # Posiciones dentro de una fila del Req 4 (array_list)
 ROW_ID = 0
@@ -257,10 +245,12 @@ def load_edges(directed, undirected, edges_path):
     """
     Lee UNA vez edges-XX.csv y agrega cada registro al grafo dirigido; en el
     no dirigido se agrega el registro y, si es oneway=True, también el arco
-    de vuelta con el mismo registro (mismo edge_id). Lleva el arco de mayor
-    tiempo (empate: menor id), el de mayor distancia (empate: mayor id), el
-    conteo de vías de un solo sentido y los 5 primeros / 5 últimos arcos
-    por edge_id. O(M).
+    de vuelta con el mismo registro (mismo edge_id). Los arcos se agregan con
+    ``add_parallel_edge``, de modo que dos registros distintos entre los
+    mismos nodos NO se reemplazan entre sí. Lleva el arco de mayor tiempo
+    (empate: menor id), el de mayor distancia (empate: mayor id), el conteo
+    de vías de un solo sentido y los 5 primeros / 5 últimos arcos por
+    edge_id. O(M).
     """
     first_edges = lt.new_list()
     last_edges = lt.new_list()
@@ -296,10 +286,10 @@ def load_edges(directed, undirected, edges_path):
             insert_bounded(last_edges, record, EDGE_ID, False)
 
             if G.contains_vertex(directed, source) and G.contains_vertex(directed, target):
-                G.add_edge(directed, source, target, record)
-                G.add_edge(undirected, source, target, record)
+                G.add_parallel_edge(directed, source, target, record)
+                G.add_parallel_edge(undirected, source, target, record)
                 if oneway:
-                    G.add_edge(undirected, target, source, record)
+                    G.add_parallel_edge(undirected, target, source, record)
 
     result = new_result()
     mp.put(result, "oneway", oneway_count)
@@ -365,6 +355,22 @@ def id_less(id_1, id_2):
     return id_1 < id_2
 
 
+def arc_time(arc):
+    """
+    Costo de un arco por tiempo: travel_time_s del registro guardado. O(1).
+    Se usa como ``weight_of`` en Dijkstra.
+    """
+    return edge_time(edge.weight(arc))
+
+
+def arc_distance(arc):
+    """
+    Costo de un arco por distancia: distance_m del registro guardado. O(1).
+    Se usa como ``weight_of`` en Dijkstra y en Prim.
+    """
+    return edge_dist(edge.weight(arc))
+
+
 def has_signal(graph, key_v):
     """
     True si el vértice ``key_v`` tiene semáforo. O(1) promedio.
@@ -374,7 +380,8 @@ def has_signal(graph, key_v):
 
 def arc_record(graph, key_u, key_v):
     """
-    Retorna el registro del arco key_u -> key_v. O(1) promedio.
+    Retorna el registro del arco key_u -> key_v (el primero agregado si hay
+    arcos paralelos). O(1) promedio.
     """
     arc = vtx.get_edge(G.get_vertex(graph, key_u), key_v)
     return edge.weight(arc)
@@ -389,6 +396,16 @@ def stack_to_list(path):
     while not stack.is_empty(path):
         lt.add_last(result, stack.pop(path))
     return result
+
+
+def arcs_to_records(arcs):
+    """
+    Convierte una lista de arcos del grafo en la lista de sus registros. O(L).
+    """
+    records = lt.new_list()
+    for i in range(lt.size(arcs)):
+        lt.add_last(records, edge.weight(lt.get_element(arcs, i)))
+    return records
 
 
 def path_arcs(graph, ids):
@@ -437,109 +454,6 @@ def fill_route(result, graph, ids):
 
 
 # ---------------------------------------------------------------------------
-# Dijkstra con costo configurable (tiempo, distancia o tiempo + semáforos)
-# ---------------------------------------------------------------------------
-
-def new_search_info(dist, prev, done, hops):
-    info = lt.new_list()
-    lt.add_last(info, dist)
-    lt.add_last(info, prev)
-    lt.add_last(info, done)
-    lt.add_last(info, hops)
-    return info
-
-
-def arc_cost(metric, record):
-    """
-    Costo de un arco según la métrica (sin recargo de semáforos). O(1).
-    """
-    if metric == METRIC_DIST:
-        return edge_dist(record)
-    return edge_time(record)
-
-
-def relax_arcs(graph, v, info_v, source, metric, search):
-    """
-    Relaja los arcos que salen de ``v``. Si la métrica es METRIC_TIME_SIGNALS
-    y ``v`` (que no es el origen) tiene semáforo, se suman 30 s antes de salir
-    de él. Cuando se mejora una distancia se inserta una nueva entrada en el
-    heap (las viejas se ignoran al sacarlas). O(deg(v) log V).
-    """
-    visited = search["visited"]
-    heap = search["pq"]
-    base = lt.get_element(info_v, INFO_DIST)
-    if metric == METRIC_TIME_SIGNALS and v != source and has_signal(graph, v):
-        base += SIGNAL_PENALTY
-    hops = lt.get_element(info_v, INFO_HOPS) + 1
-
-    arcs = G.edges_vertex(graph, v)
-    for i in range(lt.size(arcs)):
-        arc = lt.get_element(arcs, i)
-        w = edge.to(arc)
-        new_dist = base + arc_cost(metric, edge.weight(arc))
-        info_w = mp.get(visited, w)
-        if info_w is None:
-            mp.put(visited, w, new_search_info(new_dist, v, False, hops))
-            pq.insert(heap, new_dist, w)
-        elif (not lt.get_element(info_w, INFO_DONE)
-              and new_dist < lt.get_element(info_w, INFO_DIST)):
-            lt.change_info(info_w, INFO_DIST, new_dist)
-            lt.change_info(info_w, INFO_PREV, v)
-            lt.change_info(info_w, INFO_HOPS, hops)
-            pq.insert(heap, new_dist, w)
-
-
-def dijkstra_search(graph, source, metric, target):
-    """
-    Dijkstra desde ``source`` con la métrica indicada. Si ``target`` no es
-    None, se detiene cuando su distancia queda definitiva.
-
-    Complejidad: O(E log V), con V vértices y E arcos del grafo (lo que se
-    alcance desde source). Cada vértice se finaliza una vez y cada arco se
-    relaja una vez (O(log V) por inserción en el heap).
-
-    :returns: Estructura con "source", "visited" (map: vértice -> info con
-              distancia, previo, finalizado y número de nodos del camino)
-              y "pq"
-    """
-    search = dijk_st.new_dijsktra_structure(source, G.order(graph))
-    visited = search["visited"]
-    heap = search["pq"]
-
-    mp.put(visited, source, new_search_info(0, None, False, 1))
-    pq.insert(heap, 0, source)
-
-    finished = False
-    while not pq.is_empty(heap) and not finished:
-        v = pq.remove(heap)
-        info_v = mp.get(visited, v)
-        if not lt.get_element(info_v, INFO_DONE):
-            lt.change_info(info_v, INFO_DONE, True)
-            if target is not None and v == target:
-                finished = True
-            else:
-                relax_arcs(graph, v, info_v, source, metric, search)
-    return search
-
-
-def dijkstra_path(search, target):
-    """
-    Retorna la lista de ids de la ruta de costo mínimo source -> target, o
-    None si no hay ruta. O(L).
-    """
-    visited = search["visited"]
-    if not mp.contains(visited, target):
-        return None
-    path = stack.new_stack()
-    current = target
-    while current != search["source"]:
-        stack.push(path, current)
-        current = lt.get_element(mp.get(visited, current), INFO_PREV)
-    stack.push(path, search["source"])
-    return stack_to_list(path)
-
-
-# ---------------------------------------------------------------------------
 # Funciones de consulta sobre el catálogo
 # ---------------------------------------------------------------------------
 
@@ -580,20 +494,26 @@ def req_1(catalog, source, target):
 
 def req_2(catalog, source, target, max_time):
     """
-    Req 2: ruta de tiempo mínimo entre dos intersecciones y verificación
-    contra un tiempo máximo permitido. Grafo dirigido + Dijkstra con
-    travel_time_s, detenido cuando el destino queda finalizado.
+    Req 2: ruta de tiempo mínimo entre dos intersecciones y verificación de
+    si se alcanza dentro de un tiempo máximo. Grafo dirigido + Dijkstra por
+    travel_time_s (pesos no negativos), detenido cuando el tiempo del
+    destino ya es definitivo. No se corta la búsqueda al superar el límite
+    porque igual se debe reportar la ruta mínima encontrada.
 
-    Complejidad: O(E log V)
+    Complejidad: O(E log V + L)
         - V: número de vértices del grafo dirigido.
         - E: número de arcos del grafo dirigido.
-        Dijkstra cuesta O(E log V). Reconstruir la ruta con la pila y
-        calcular distancia y tiempo cuesta O(L), con L <= V. Comparar el
-        tiempo con el límite es O(1).
+        - L: número de nodos de la ruta (L <= V).
+        Dijkstra con cola de prioridad (heap) cuesta O(E log V): cada
+        vértice se finaliza una vez y cada arco se relaja una vez (inserción
+        en el heap O(log V)); consultar mapas es O(1) promedio. Reconstruir
+        la ruta y sumar distancia y tiempo cuesta O(L).
 
-    :returns: Mapa con "status" ("ok", "invalid_node" o "no_path"),
-              "elapsed" y, si hay ruta, "within" (True si el tiempo mínimo
-              es <= max_time), "limit", "nodes", "arcs", "distance" y "time".
+    :param max_time: Tiempo máximo permitido en segundos
+
+    :returns: Mapa con "status" ("ok", "invalid_node" o "no_path"), "elapsed"
+              y, si hay ruta, "within" (True si time <= max_time), "time",
+              "distance", "nodes" y "arcs".
     """
     start = get_time()
     graph = mp.get(catalog, "directed")
@@ -602,19 +522,32 @@ def req_2(catalog, source, target, max_time):
     if not (G.contains_vertex(graph, source) and G.contains_vertex(graph, target)):
         mp.put(result, "status", "invalid_node")
     else:
-        search = dijkstra_search(graph, source, METRIC_TIME, target)
-        ids = dijkstra_path(search, target)
-        if ids is None:
+        search = dijkstra.dijkstra(graph, source, arc_time, target=target)
+        path = dijkstra.path_to(target, search)
+        if path is None:
             mp.put(result, "status", "no_path")
         else:
-            fill_route(result, graph, ids)
-            total_time = result_get(result, "time")
+            ids = stack_to_list(path)
+            arcs = arcs_to_records(stack_to_list(dijkstra.arcs_to(target, search)))
+            total_time = sum_field(arcs, EDGE_TIME)
+            mp.put(result, "nodes", path_nodes(graph, ids))
+            mp.put(result, "arcs", arcs)
+            mp.put(result, "distance", sum_field(arcs, EDGE_DIST))
+            mp.put(result, "time", total_time)
             mp.put(result, "within", total_time <= max_time)
-            mp.put(result, "limit", max_time)
             mp.put(result, "status", "ok")
 
     mp.put(result, "elapsed", delta_time(start, get_time()))
     return result
+
+
+def req_3(catalog):
+    """
+    Retorna el resultado del requerimiento 3
+    """
+    # TODO: Modificar el requerimiento 3
+    pass
+
 
 def req_4(catalog, source):
     """
@@ -625,13 +558,13 @@ def req_4(catalog, source):
 
     Complejidad: O((V + E) log V)
         - V: número de vértices del grafo dirigido (alcanzables desde source).
-        - E: número de arcos del grafo diriawgido (que salen de esos vértices).
+        - E: número de arcos del grafo dirigido (que salen de esos vértices).
         - R: número de nodos alcanzables (R <= V).
         Dos Dijkstra cuestan O(E log V) cada uno. Ordenar los R alcanzables
         por id con merge sort cuesta O(R log R). El resto (buscar el más
         lejano y armar las filas) es un recorrido O(R); el número de nodos
-        de cada ruta se guarda durante Dijkstra, así que no se reconstruye
-        cada ruta (eso costaría O(R * L)).
+        de cada ruta lo guarda Dijkstra (``nodes_to``, O(1)), así que no se
+        reconstruye cada ruta (eso costaría O(R * L)).
 
     :returns: Mapa con "status", "elapsed", "reachable", "unreachable",
               "far_time_id", "far_time", "far_dist_id", "far_dist" y "rows"
@@ -644,12 +577,10 @@ def req_4(catalog, source):
     if not G.contains_vertex(graph, source):
         mp.put(result, "status", "invalid_node")
     else:
-        by_time = dijkstra_search(graph, source, METRIC_TIME, None)
-        by_dist = dijkstra_search(graph, source, METRIC_DIST, None)
-        times = by_time["visited"]
-        dists = by_dist["visited"]
+        by_time = dijkstra.dijkstra(graph, source, arc_time)
+        by_dist = dijkstra.dijkstra(graph, source, arc_distance)
 
-        ids = lt.merge_sort(mp.key_set(times), id_less)
+        ids = lt.merge_sort(mp.key_set(by_time["visited"]), id_less)
         rows = lt.new_list()
         far_time_id = None
         far_time = 0
@@ -657,10 +588,8 @@ def req_4(catalog, source):
         far_dist = 0
         for i in range(lt.size(ids)):
             key = lt.get_element(ids, i)
-            info_t = mp.get(times, key)
-            info_d = mp.get(dists, key)
-            time_value = lt.get_element(info_t, INFO_DIST)
-            dist_value = lt.get_element(info_d, INFO_DIST)
+            time_value = dijkstra.dist_to(key, by_time)
+            dist_value = dijkstra.dist_to(key, by_dist)
 
             # ids ascendentes + comparación estricta: en empate gana el menor id
             if far_time_id is None or time_value > far_time:
@@ -672,9 +601,9 @@ def req_4(catalog, source):
 
             row = lt.new_list()
             lt.add_last(row, key)
-            lt.add_last(row, lt.get_element(info_t, INFO_HOPS))
+            lt.add_last(row, dijkstra.nodes_to(key, by_time))
             lt.add_last(row, time_value)
-            lt.add_last(row, lt.get_element(info_d, INFO_HOPS))
+            lt.add_last(row, dijkstra.nodes_to(key, by_dist))
             lt.add_last(row, dist_value)
             lt.add_last(rows, row)
 
@@ -704,13 +633,6 @@ def haversine_km(lat_1, lon_1, lat_2, lon_2):
     return 2 * EARTH_RADIUS_KM * math.asin(math.sqrt(min(1.0, a)))
 
 
-def arc_distance(arc):
-    """
-    Peso de un arco para Prim: su distance_m. O(1).
-    """
-    return edge_dist(edge.weight(arc))
-
-
 def connection_less(record_1, record_2):
     """
     Orden de conexiones: primero por el vértice de menor id y, en empate,
@@ -725,24 +647,54 @@ def connection_less(record_1, record_2):
     return high_1 < high_2
 
 
+def zone_nodes(graph, source, radius_km):
+    """
+    Retorna un mapa con las llaves de la zona circular: los nodos alcanzables
+    desde ``source`` por cualquier camino del grafo (BFS) cuya distancia
+    Haversine a ``source`` es <= ``radius_km``.
+
+    Complejidad: O(V + E) por el BFS y O(R) por los Haversine, con V y E el
+    número de vértices y arcos del grafo y R el número de nodos alcanzables.
+    """
+    origin = G.get_vertex_information(graph, source)
+    lat_0 = node_lat(origin)
+    lon_0 = node_lon(origin)
+
+    reachable = mp.key_set(bfs.bfs(graph, source)["marked"])
+    zone = mp.new_map(lt.size(reachable), 0.5)
+    for i in range(lt.size(reachable)):
+        key = lt.get_element(reachable, i)
+        record = G.get_vertex_information(graph, key)
+        if haversine_km(lat_0, lon_0, node_lat(record), node_lon(record)) <= radius_km:
+            mp.put(zone, key, True)
+    return zone
+
+
 def req_5(catalog, source, radius_km):
     """
-    Req 5: red vial mínima que conecta la zona circular de radio ``radius_km``
-    alrededor de ``source``. Grafo NO dirigido + Prim (árbol de expansión
-    mínima por distance_m). Solo se incluyen intersecciones alcanzables
-    desde source cuya distancia Haversine a source sea <= radio: Prim
-    descarta cualquier vecino fuera del círculo.
+    Req 5: red vial mínima que conecta las intersecciones de la zona circular
+    de radio ``radius_km`` alrededor de ``source``. Grafo NO dirigido.
 
-    Complejidad: O(E_z log V_z)
-        - V_z: número de nodos de la zona (alcanzables desde source dentro
-          del radio) = nodos del árbol resultante.
-        - E_z: número de arcos que salen de los nodos de la zona (incluye
-          los que apuntan fuera del círculo, que se descartan en O(1) con un
-          Haversine).
-        Prim con heap cuesta O(E_z log V_z). Luego recorrer los V_z nodos
-        para armar las conexiones, sumar costos y contar semáforos es
-        O(V_z), y ordenar las V_z - 1 conexiones con merge sort cuesta
-        O(V_z log V_z), que queda dominado por Prim (E_z >= V_z - 1).
+    La zona son los nodos alcanzables desde ``source`` (por un camino del
+    grafo no dirigido, sin exigir que el camino quede dentro del círculo)
+    cuya distancia Haversine a ``source`` es <= radio. Sobre esos nodos se
+    ejecuta Prim (por distance_m): árbol de expansión mínima desde ``source``
+    y, si algún nodo de la zona queda desconectado de los demás usando solo
+    nodos de la zona, se continúa Prim desde él (bosque de expansión mínima)
+    para que todos los nodos de la zona estén en la red.
+
+    Complejidad: O(V + E + E_z log V_z)
+        - V: número de vértices del grafo no dirigido.
+        - E: número de arcos del grafo no dirigido.
+        - V_z: número de nodos de la zona (= nodos de la red resultante).
+        - E_z: número de arcos que salen de los nodos de la zona (los que
+          apuntan fuera de la zona se descartan en O(1) con un mapa).
+        El BFS que halla los alcanzables cuesta O(V + E) y los Haversine
+        O(V). Prim con heap cuesta O(E_z log V_z) en total (todas las
+        ejecuciones juntas visitan cada nodo y arco de la zona una sola vez).
+        Armar las conexiones, sumar costos y contar semáforos es O(V_z), y
+        ordenar las conexiones con merge sort cuesta O(V_z log V_z), que
+        queda dominado por Prim.
 
     :returns: Mapa con "status", "elapsed", "nodes", "arcs", "cost",
               "signals" y "edges" (registros de arco ordenados por
@@ -755,18 +707,19 @@ def req_5(catalog, source, radius_km):
     if not G.contains_vertex(graph, source):
         mp.put(result, "status", "invalid_node")
     else:
-        origin = G.get_vertex_information(graph, source)
-        lat_0 = node_lat(origin)
-        lon_0 = node_lon(origin)
+        zone = zone_nodes(graph, source, radius_km)
 
-        def inside_zone(key_v):
-            record = G.get_vertex_information(graph, key_v)
-            return haversine_km(lat_0, lon_0, node_lat(record),
-                                node_lon(record)) <= radius_km
+        def in_zone(key_v):
+            return mp.contains(zone, key_v)
 
-        search = prim.prim(graph, source, arc_distance, inside_zone)
+        search = prim.prim(graph, source, arc_distance, in_zone)
+        zone_keys = mp.key_set(zone)
+        for i in range(lt.size(zone_keys)):
+            key = lt.get_element(zone_keys, i)
+            if not mp.contains(search["marked"], key):
+                prim.prim(graph, key, arc_distance, in_zone, search)
+
         members = prim.vertices_mst(search)
-
         connections = lt.new_list()
         cost = 0
         signals = 0
@@ -774,9 +727,9 @@ def req_5(catalog, source, radius_km):
             key = lt.get_element(members, i)
             if has_signal(graph, key):
                 signals += 1
-            parent = prim.edge_from_of(key, search)
-            if parent is not None:
-                record = arc_record(graph, parent, key)
+            arc = prim.arc_of(key, search)
+            if arc is not None:
+                record = edge.weight(arc)
                 lt.add_last(connections, record)
                 cost += edge_dist(record)
         lt.merge_sort(connections, connection_less)
@@ -792,13 +745,13 @@ def req_5(catalog, source, radius_km):
     return result
 
 
-def route_with_signals(graph, ids):
+def route_with_signals(graph, ids, arcs):
     """
-    Resumen de una ruta con 30 s extra por cada semáforo en los nodos
-    intermedios (se excluyen origen y destino). O(L).
+    Resumen de una ruta (ids de nodos origen -> destino y registros de sus
+    arcos) con 30 s extra por cada semáforo en los nodos intermedios (se
+    excluyen origen y destino). O(L).
     """
     route = new_result()
-    arcs = path_arcs(graph, ids)
     stopped = 0
     for i in range(1, lt.size(ids) - 1):
         if has_signal(graph, lt.get_element(ids, i)):
@@ -837,9 +790,15 @@ def req_6(catalog, origin, destination):
     if not (G.contains_vertex(graph, origin) and G.contains_vertex(graph, destination)):
         mp.put(result, "status", "invalid_node")
     else:
-        go_search = dijkstra_search(graph, origin, METRIC_TIME_SIGNALS, destination)
-        go_ids = dijkstra_path(go_search, destination)
-        if go_ids is None:
+        def signal_cost(key_v):
+            if has_signal(graph, key_v):
+                return SIGNAL_PENALTY
+            return 0
+
+        go_search = dijkstra.dijkstra(graph, origin, arc_time, signal_cost,
+                                      destination)
+        go_path = dijkstra.path_to(destination, go_search)
+        if go_path is None:
             mp.put(result, "status", "no_go_path")
         else:
             back_search = bfs.bfs(graph, destination)
@@ -847,8 +806,13 @@ def req_6(catalog, origin, destination):
             if back_path is None:
                 mp.put(result, "status", "no_back_path")
             else:
-                mp.put(result, "go", route_with_signals(graph, go_ids))
-                mp.put(result, "back", route_with_signals(graph, stack_to_list(back_path)))
+                go_ids = stack_to_list(go_path)
+                go_arcs = arcs_to_records(
+                    stack_to_list(dijkstra.arcs_to(destination, go_search)))
+                back_ids = stack_to_list(back_path)
+                mp.put(result, "go", route_with_signals(graph, go_ids, go_arcs))
+                mp.put(result, "back", route_with_signals(
+                    graph, back_ids, path_arcs(graph, back_ids)))
                 mp.put(result, "status", "ok")
 
     mp.put(result, "elapsed", delta_time(start, get_time()))
